@@ -1,0 +1,119 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // ===============================================================
+    // Assumed Data Model
+    // ===============================================================
+    //
+    // Collection: users
+    // Document ID: userId (from Firebase Auth)
+    // Fields:
+    //   - uid: string (required)
+    //   - email: string (required)
+    //   - displayName: string (optional)
+    //   - photoURL: string (optional)
+    //   - role: string (optional)
+    //   - createdAt: timestamp (required)
+    //
+    // Collection: qrcodes
+    // Document ID: qrId (auto-generated)
+    // Fields:
+    //   - userId: string (required)
+    //   - type: string (required)
+    //   - data: map (required)
+    //   - styling: map (required)
+    //   - scanCount: number (required)
+    //   - createdAt: timestamp (required)
+    //   - lastScannedAt: timestamp (optional)
+    //
+    // Collection: profiles
+    // Document ID: slug
+    // Fields:
+    //   - name: string (required)
+    //   - bio: string (optional)
+    //   - links: map (optional)
+    //   - theme: string (optional)
+    //   - customDomain: string (optional)
+    //   - createdAt: timestamp (required)
+    //
+    // ===============================================================
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function isDocOwner() {
+      return isAuthenticated() && request.auth.uid == resource.data.userId;
+    }
+
+    function isAdmin() {
+      return isAuthenticated() &&
+        (get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin' ||
+          (request.auth.token.email == "basheerbilal36@gmail.com" && request.auth.token.email_verified == true));
+    }
+
+    function isValidUser(data) {
+      return data.keys().hasAll(['uid', 'email', 'createdAt']) &&
+             data.uid is string &&
+             data.email is string &&
+             data.createdAt is timestamp;
+    }
+
+    function isValidQRCode(data) {
+      return data.keys().hasAll(['userId', 'type', 'data', 'styling', 'scanCount', 'createdAt']) &&
+             data.userId is string &&
+             data.type is string &&
+             data.data is map &&
+             data.styling is map &&
+             data.scanCount is number &&
+             data.createdAt is timestamp;
+    }
+
+    function isValidProfile(data) {
+      return data.keys().hasAll(['name', 'createdAt']) &&
+             data.name is string &&
+             data.createdAt is timestamp;
+    }
+
+    // ===============================================================
+    // Rules
+    // ===============================================================
+
+    match /users/{userId} {
+      allow read: if isOwner(userId) || isAdmin();
+      allow create: if isOwner(userId) && isValidUser(request.resource.data);
+      allow update: if isOwner(userId) && isValidUser(request.resource.data) && (request.resource.data.role == resource.data.role || isAdmin());
+    }
+
+    match /qrcodes/{qrId} {
+      // Owner can do everything, public can get for redirection
+      allow get: if true;
+      allow list: if isDocOwner() || isAdmin();
+      allow create: if isAuthenticated() && request.resource.data.userId == request.auth.uid && isValidQRCode(request.resource.data);
+      allow delete: if isDocOwner() || isAdmin();
+      
+      // Allow anyone to increment scanCount (for tracking)
+      allow update: if 
+        (isDocOwner() && isValidQRCode(request.resource.data)) ||
+        (
+          // Public scan count increment
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['scanCount', 'lastScannedAt']) &&
+          request.resource.data.scanCount == resource.data.scanCount + 1 &&
+          request.resource.data.lastScannedAt is timestamp
+        ) || isAdmin();
+    }
+
+    match /profiles/{profileId} {
+      allow read: if true; // Profiles are public
+      allow create, update: if isAuthenticated() && isValidProfile(request.resource.data);
+      allow delete: if isAdmin();
+    }
+  }
+}
